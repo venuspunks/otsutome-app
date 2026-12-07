@@ -428,7 +428,7 @@ html::-webkit-scrollbar,body::-webkit-scrollbar {display:none;width:0;height:0}
 <section class="card">
 
 <h2>音源の準備</h2>
-<p class="muted">初回は音源7曲（約118MB）を端末に保存します。保存後はオフラインでも再生できます。</p>
+<p class="muted">初回は音源13曲（約122MB）を端末に保存します。保存後はオフラインでも再生できます。</p>
 <p id="storage" class="muted" role="status" aria-live="polite">音源を確認中…</p>
 <button id="retry-audio" class="secondary" type="button" hidden>音源の保存を再試行</button>
 
@@ -495,16 +495,27 @@ let savedTheme="gentle";
 try{savedTheme=localStorage.getItem("otsutome_design_theme")||"gentle"}catch(_){}
 applyTheme(savedTheme);
 document.querySelectorAll('input[name="theme"]').forEach(input=>input.addEventListener("change",()=>applyTheme(input.value,true)));
-const AUDIO_CACHE = "otsutome-audio-v1";
+const AUDIO_CACHE = "otsutome-audio-v2";
 const AUDIO_FILES = Object.freeze([
-  "01_yorozuyo.mp3", "02_mika1.2.mp3", "03_mika3.4.mp3",
-  "04_mika5.6.mp3", "05_mika7.8.mp3", "06_mika9.10.mp3",
-  "07_mika11.12.mp3"
+  "01_yorozuyo.m4a", "02_mika01.m4a", "03_mika02.m4a",
+  "04_mika03.m4a", "05_mika04.m4a", "06_mika05.m4a",
+  "07_mika06.m4a", "08_mika07.m4a", "09_mika08.m4a",
+  "10_mika09.m4a", "11_mika10.m4a", "12_mika11.m4a",
+  "13_mika12.m4a"
 ]);
-const songs = AUDIO_FILES.map(name => ({name}));
+const AUDIO_GROUPS = Object.freeze([[0],[1,2],[3,4],[5,6],[7,8],[9,10],[11,12]]);
+// 元音源の長さ。2曲を通した経過時間とシーク位置に使う。
+const TRACK_DURATIONS = [303.484807,179.188390,201.572426,325.079365,321.201633,
+  314.746485,305.388844,327.076281,299.235556,298.840816,298.469297,
+  307.571519,290.551293];
+const GROUP_TITLES = ["よろづよ八首", "一下り目・二下り目", "三下り目・四下り目",
+  "五下り目・六下り目", "七下り目・八下り目", "九下り目・十下り目",
+  "十一下り目・十二下り目"];
 let currentIndex = -1;
+let currentPart = 0;
 let currentUrl = null;
 let playPending = false;
+let playbackGeneration = 0;
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "--:--";
   const whole = Math.floor(seconds);
@@ -518,9 +529,16 @@ function setSeekView(percent) {
   seek.value = String(Math.round(value));
   seek.style.setProperty("--seek-percent", (value / 10) + "%");
 }
+function groupDuration(index) {
+  return AUDIO_GROUPS[index].reduce((total, track) => total + TRACK_DURATIONS[track],0);
+}
+function partOffset(index,part) {
+  return AUDIO_GROUPS[index].slice(0,part).reduce((total,track) => total + TRACK_DURATIONS[track],0);
+}
 function updatePlaybackTime() {
-  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-  const elapsed = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const duration = currentIndex < 0 ? 0 : groupDuration(currentIndex);
+  const elapsed = (currentIndex < 0 ? 0 : partOffset(currentIndex,currentPart)) +
+    (Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
   seek.disabled = !duration || !audio.getAttribute("src");
   $("remaining").textContent = "全体 " + (duration ? formatTime(duration) : "--:--");
   if (!seeking) {
@@ -530,18 +548,51 @@ function updatePlaybackTime() {
   seek.setAttribute("aria-valuetext",formatTime(seeking && duration ? Number(seek.value) / 1000 * duration : elapsed) + " / " + (duration ? formatTime(duration) : "--:--"));
 }
 function moveSeek() {
-  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-  if (!duration || !audio.getAttribute("src")) return;
+  if (currentIndex < 0 || !audio.getAttribute("src")) return;
+  const duration = groupDuration(currentIndex);
   seeking = true;
   const target = Number(seek.value) / 1000 * duration;
   setSeekView(Number(seek.value));
   $("elapsed").textContent = "経過 " + formatTime(target);
   seek.setAttribute("aria-valuetext",formatTime(target) + " / " + formatTime(duration));
-  try { audio.currentTime = Math.min(duration,Math.max(0,target)); }
+  const offset = partOffset(currentIndex,currentPart);
+  const partDuration = TRACK_DURATIONS[AUDIO_GROUPS[currentIndex][currentPart]];
+  if (target < offset || target >= offset + partDuration && currentPart < AUDIO_GROUPS[currentIndex].length - 1) return;
+  try { audio.currentTime = Math.min(partDuration - 0.01,Math.max(0,target - offset)); }
   catch (error) { console.warn("再生位置を変更できません",error); }
 }
 seek.addEventListener("input",moveSeek);
-seek.addEventListener("change",() => { moveSeek(); seeking = false; updatePlaybackTime(); });
+seek.addEventListener("change", async () => {
+  moveSeek();
+  const index = currentIndex;
+  if (index >= 0 && !playPending) {
+    const target = Math.min(groupDuration(index) - 0.01,Number(seek.value) / 1000 * groupDuration(index));
+    const part = AUDIO_GROUPS[index].length > 1 && target >= TRACK_DURATIONS[AUDIO_GROUPS[index][0]] ? 1 : 0;
+    if (part !== currentPart) {
+      const wasPlaying = !audio.paused && !audio.ended;
+      playPending = true;
+      updateMainButton();
+      try {
+        if (await loadAudioPart(index,part)) {
+          if (audio.readyState < 1) await new Promise((resolve,reject) => {
+            audio.addEventListener("loadedmetadata",resolve,{once:true});
+            audio.addEventListener("error",reject,{once:true});
+          });
+          audio.currentTime = Math.max(0,target - partOffset(index,part));
+          if (wasPlaying) await audio.play();
+        }
+      } catch (error) {
+        console.error(error);
+        reportError("再生位置を変更できませんでした。もう一度お試しください。");
+      } finally {
+        playPending = false;
+        updateMainButton();
+      }
+    }
+  }
+  seeking = false;
+  updatePlaybackTime();
+});
 seek.addEventListener("pointercancel",() => {seeking = false;updatePlaybackTime();});
 ["loadedmetadata","durationchange","timeupdate","seeked","emptied","ended"].forEach(event => {
   audio.addEventListener(event,updatePlaybackTime);
@@ -583,22 +634,7 @@ function todayIndex() {
   ) % 7;
 }
 
-const SONG_TITLES = Object.freeze({
-  "01_yorozuyo": "よろづよ八首",
-  "02_mika1.2": "一下り目・二下り目",
-  "03_mika3.4": "三下り目・四下り目",
-  "04_mika5.6": "五下り目・六下り目",
-  "05_mika7.8": "七下り目・八下り目",
-  "06_mika9.10": "九下り目・十下り目",
-  "07_mika11.12": "十一下り目・十二下り目"
-});
-
 const SONG_LYRICS = Object.freeze([{"title":"よろづよ八首","sections":[["よろづよ八首",["よろづよのせかい一れつみはらせど\nむねのわかりたものはない","そのはずやといてきかしたことハない\nしらぬがむりでハないわいな","このたびはかみがおもてへあらわれて\nなにかいさいをときゝかす","このところやまとのぢばのかみがたと\nいうていれどももとしらぬ","このもとをくはしくきいた事ならバ\nいかなものでもこいしなる","きゝたくバたづねくるならいうてきかす\nよろづいさいのもとなるを","かみがでゝなにかいさいをとくならバ\nせかい一れついさむなり","一れつにはやくたすけをいそぐから\nせかいのこゝろもいさめかけ"]]]},{"title":"一下り目・二下り目","sections":[["一下り目",["一ッ　正月こゑのさづけは\nやれめづらしい","二ニ　につこりさづけもろたら\nやれたのもしや","三ニ　さんざいこゝろをさだめ","四ッ　よのなか","五ッ　りをふく","六ッ　むしやうにでけまわす","七ッ　なにかにつくりとるなら","八ッ　やまとハほうねんや","九ッ　こゝまでついてこい","十ド　とりめがさだまりた"]],["二下り目",["とん／＼とんと正月をどりはじめハ\nやれおもしろい","二ッ　ふしぎなふしんかゝれバ\nやれにぎはしや","三ッ　みにつく","四ッ　よなほり","五ッ　いづれもつきくるならば","六ッ　むほんのねえをきらふ","七ッ　なんじふをすくひあぐれバ","八ッ　やまひのねをきらふ","九ッ　こゝろをさだめゐやうなら","十デ　ところのをさまりや"]]]},{"title":"三下り目・四下り目","sections":[["三下り目",["一ッ　ひのもとしよやしきの\nつとめのばしよハよのもとや","二ッ　ふしぎなつとめばしよハ\nたれにたのみはかけねども","三ッ　みなせかいがよりあうて\nでけたちきたるがこれふしぎ","四ッ　よう／＼こゝまでついてきた\nじつのたすけハこれからや","五ッ　いつもわらはれそしられて\nめづらしたすけをするほどに","六ッ　むりなねがひはしてくれな\nひとすぢごゝろになりてこい","七ッ　なんでもこれからひとすぢに\nかみにもたれてゆきまする","八ッ　やむほどつらいことハない\nわしもこれからひのきしん","九ッ　こゝまでしん／＼゛したけれど\nもとのかみとハしらなんだ","十ド　このたびあらはれた\nじつのかみにはさうゐない"]],["四下り目",["一ッ　ひとがなにごといはうとも\nかみがみているきをしずめ","二ッ　ふたりのこゝろををさめいよ\nなにかのことをもあらはれる","三ッ　みなみてゐよそばなもの\nかみのすることなすことを","四ッ　よるひるどんちやんつとめする\nそばもやかましうたてかろ","五ッ　いつもたすけがせくからに\nはやくやうきになりてこい","六ッ　むらかたはやくにたすけたい\nなれどこゝろがわからいで","七ッ　なにかよろづのたすけあい\nむねのうちよりしあんせよ","八ッ　やまひのすつきりねはぬける\nこゝろハだん／＼いさみくる","九ッ　こゝはこのよのごくらくや\nわしもはや／＼まゐりたい","十ド　このたびむねのうち\nすみきりましたがありがたい"]]]},{"title":"五下り目・六下り目","sections":[["五下り目",["一ッ　ひろいせかいのうちなれバ\nたすけるところがまゝあらう","二ッ　ふしぎなたすけハこのところ\nおびやはうそのゆるしだす","三ッ　みづとかみとはおなじこと\nこゝろのよごれをあらひきる","四ッ　よくのないものなけれども\nかみのまへにハよくはない","五ツ　いつまでしん／＼゛したとても\nやうきづくめであるほどに","六ッ　むごいこゝろをうちわすれ\nやさしきこゝろになりてこい","七ッ　なんでもなんぎハさゝぬぞへ\nたすけいちじよのこのところ","八ッ　やまとばかりやないほどに\nくに／＼までへもたすけゆく","九ッ　こゝはこのよのもとのぢば\nめづらしところがあらはれた\n\nどうでもしん／＼゛するならバ\nかうをむすぼやないかいな"]],["六下り目",["一ッ　ひとのこゝろといふものハ\nうたがひぶかいものなるぞ","二ッ　ふしぎなたすけをするからに\nいかなることをもみさだめる","三ッ　みなせかいのむねのうち\nかゞみのごとくにうつるなり","四ッ　ようこそつとめについてきた\nこれがたすけのもとだてや","五ツ　いつもかぐらやてをどりや\nすゑではめづらしたすけする","六ッ　むしやうやたらにねがひでる\nうけとるすぢもせんすぢや","七ッ　なんぼしん／＼゛したとても\nこゝろえちがひはならんぞへ","八ッ　やつぱりしん／＼゛せにやならん\nこゝろえちがひはでなほしや","九ッ　こゝまでしん／＼゛してからハ\nひとつのかうをもみにやならぬ","十ド　このたびみえました\nあふぎのうかゞひこれふしぎ"]]]},{"title":"七下り目・八下り目","sections":[["七下り目",["一ッ　ひとことはなしハひのきしん\nにほひばかりをかけておく","二ッ　ふかいこゝろがあるなれバ\nたれもとめるでないほどに","三ッ　みなせかいのこゝろにハ\nでんぢのいらぬものハない","四ッ　よきぢがあらバ一れつに\nたれもほしいであらうがな","五ツ　いづれのかたもおなしこと\nわしもあのぢをもとめたい","六ッ　むりにどうせといはんでな\nそこはめい／＼のむねしだい","七ッ　なんでもでんぢがほしいから\nあたへハなにほどいるとても","八ッ　やしきハかみのでんぢやで\nまいたるたねハみなはへる","九ッ　こゝハこのよのでんぢなら\nわしもしつかりたねをまこ","十ド　このたびいちれつに\nようこそたねをまきにきた\n\nたねをまいたるそのかたハ\nこえをおかずにつくりとり"]],["八下り目",["一ッ　ひろいせかいやくになかに\nいしもたちきもないかいな","二ッ　ふしぎなふしんをするなれど\nたれにたのみハかけんでな","三ッ　みなだん／＼とせかいから\nよりきたことならでけてくる","四ッ　よくのこゝろをうちわすれ\nとくとこゝろをさだめかけ","五ツ　いつまでみあわせゐたるとも\nうちからするのやないほどに","六ッ　むしやうやたらにせきこむな\nむねのうちよりしあんせよ","七ッ　なにかこゝろがすんだなら\nはやくふしんにとりかゝれ","八ッ　やまのなかへといりこんで\nいしもたちきもみておいた","九ッ　このききらうかあのいしと\nおもへどかみのむねしだい","十ド　このたびいちれつに\nすみきりましたがむねのうち"]]]},{"title":"九下り目・十下り目","sections":[["九下り目",["一ッ　ひろいせかいをうちまわり\n一せん二せんでたすけゆく","二ッ　ふじゆうなきやうにしてやらう\nかみのこゝろにもたれつけ","三ッ　みれバせかいのこゝろにハ\nよくがまじりてあるほどに","四ッ　よくがあるならやめてくれ\nかみのうけとりでけんから","五ツ　いづれのかたもおなじこと\nしあんさだめてついてこい","六ッ　むりにでやうといふでない\nこゝろさだめのつくまでハ","七ッ　なか／＼このたびいちれつに\nしつかりしあんをせにやならん","八ッ　やまのなかでもあちこちと\nてんりわうのつとめする","九ッ　こゝでつとめをしてゐれど\nむねのわかりたものハない\n\nとてもかみなをよびだせば\nはやくこもとへたづねでよ"]],["十下り目",["一ッ　ひとのこゝろといふものハ\nちよとにわからんものなるぞ","二ッ　ふしぎなたすけをしてゐれど\nあらはれでるのがいまはじめ","三ッ　みづのなかなるこのどろう\nはやくいだしてもらひたい","四ッ　よくにきりないどろみづや\nこゝろすみきれごくらくや","五ツ　いつ／＼までもこのことハ\nはなしのたねになるほどに","六ッ　むごいことばをだしたるも\nはやくたすけをいそぐから","七ッ　なんぎするのもこゝろから\nわがみうらみであるほどに","八ッ　やまひはつらいものなれど\nもとをしりたるものハない","九ッ　このたびまでハいちれつに\nやまひのもとハしれなんだ","十ド　このたびあらはれた\nやまひのもとハこゝろから"]]]},{"title":"十一下り目・十二下り目","sections":[["十一下り目",["一ッ　ひのもとしよやしきの\nかみのやかたのぢばさだめ","二ッ　ふうふそろうてひのきしん\nこれがだいゝちものだねや","三ッ　みれバせかいがだん／＼と\nもつこになうてひのきしん","四ッ　よくをわすれてひのきしん\nこれがだいゝちこえとなる","五ツ　いつ／＼までもつちもちや\nまだあるならバわしもゆこ","六ッ　むりにとめるやないほどに\nこゝろあるならたれなりと","七ッ　なにかめづらしつちもちや\nこれがきしんとなるならバ","八ッ　やしきのつちをほりとりて\nところかへるばかりやで","九ッ　このたびまではいちれつに\nむねがわからんざんねんな","十ド　ことしハこえおかず\nじふぶんものをつくりとり\n\nやれたのもしやありがたや"]],["十二下り目",["一ッ　いちにだいくのうかゞひに\nなにかのこともまかせおく","二ッ　ふしぎなふしんをするならバ\nうかゞひたてゝていひつけよ","三ッ　みなせかいからだん／＼と\nきたるだいくににほいかけ","四ッ　よきとうりやうかあるならバ\nはやくこもとへよせておけ","五ツ　いづれとうりやうよにんいる\nはやくうかゞいたてゝみよ","六ッ　むりにこいとハいはんでな\nいづれだん／＼つきくるで","七ッ　なにかめづらしこのふしん\nしかけたことならきりハない","八ッ　やまのなかへとゆくならバ\nあらきとうりやうつれてゆけ","九ッ　これハこざいくとうりやうや\nたてまへとうりやうこれかんな","十ド　このたびいちれつに\nだいくのにんもそろひきた"]]]}]);
-
-function cleanName(name) {
-  const base = name.replace(/\.mp3$/i, "");
-  return SONG_TITLES[base.toLowerCase()] || base;
-}
 
 function reportError(message) {
   $("error").textContent = message;
@@ -629,9 +665,7 @@ function refresh() {
   const index = todayIndex();
 
   $("song").classList.remove("is-message");
-  $("song").textContent = cleanName(
-    songs[index].name
-  );
+  $("song").textContent = GROUP_TITLES[index];
   renderLyrics(index);
 
   if (audio.paused) {
@@ -656,7 +690,7 @@ function updateSchedule() {
 
     dayCell.textContent = DAYS[day];
 
-    songCell.textContent = cleanName(songs[index].name);
+    songCell.textContent = GROUP_TITLES[index];
 
     row.append(dayCell, songCell);
     tbody.appendChild(row);
@@ -664,6 +698,7 @@ function updateSchedule() {
 }
 
 function clearAudio() {
+  playbackGeneration++;
   audio.pause();
   audio.removeAttribute("src");
   audio.load();
@@ -674,11 +709,37 @@ function clearAudio() {
   }
 
   currentIndex = -1;
+  currentPart = 0;
   updatePlaybackTime();
   updateMainButton();
 }
 
-const audioUrl = index => new URL("./audio/" + AUDIO_FILES[index], location.href).href;
+const audioUrl = track => new URL("./audio/" + AUDIO_FILES[track], location.href).href;
+async function loadAudioPart(index,part) {
+  const generation = ++playbackGeneration;
+  const url = audioUrl(AUDIO_GROUPS[index][part]);
+  let cached = null;
+  try {
+    if ("caches" in window) cached = await (await caches.open(AUDIO_CACHE)).match(url);
+  } catch (error) {
+    console.warn("保存済み音源を確認できません",error);
+  }
+  const nextUrl = cached ? URL.createObjectURL(await cached.blob()) : null;
+  if (generation !== playbackGeneration) {
+    if (nextUrl) URL.revokeObjectURL(nextUrl);
+    return false;
+  }
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  if (currentUrl) URL.revokeObjectURL(currentUrl);
+  currentUrl = nextUrl;
+  currentIndex = index;
+  currentPart = part;
+  audio.src = nextUrl || url;
+  updatePlaybackTime();
+  return true;
+}
 let preparingAudio = false;
 
 async function prepareAudio() {
@@ -687,30 +748,31 @@ async function prepareAudio() {
   $("retry-audio").hidden = true;
   try {
     if (location.protocol === "file:") {
-      $("storage").textContent = "試作版には音源7曲が含まれています。再生ボタンで確認できます。";
+      $("storage").textContent = "試作版には音源13曲が含まれています。再生ボタンで確認できます。";
       return;
     }
     if (!("caches" in window)) {
       throw new Error("このブラウザでは音源をオフライン保存できません");
     }
+    await caches.delete("otsutome-audio-v1");
     const cache = await caches.open(AUDIO_CACHE);
-    // 本日の歌を先に保存し、続けて残りの6曲を保存する。
-    const order = [todayIndex(), ...AUDIO_FILES.map((_, index) => index).filter(index => index !== todayIndex())];
+    // 本日の2曲を先に保存し、続けて残りを保存する。
+    const order = [...AUDIO_GROUPS[todayIndex()], ...AUDIO_FILES.map((_, index) => index).filter(index => !AUDIO_GROUPS[todayIndex()].includes(index))];
     let complete = 0;
     for (const index of order) {
       if (await cache.match(audioUrl(index))) complete++;
     }
-    $("storage").textContent = complete === 7
-      ? "音源7曲を保存済みです。オフラインでも再生できます。"
-      : `音源を保存中：${complete} / 7曲（合計約118MB）`;
+    $("storage").textContent = complete === AUDIO_FILES.length
+      ? "音源13曲を保存済みです。オフラインでも再生できます。"
+      : `音源を保存中：${complete} / 13曲（合計約122MB）`;
     for (const index of order) {
       const url = audioUrl(index);
       if (await cache.match(url)) continue;
       await cache.add(url);
       complete++;
-      $("storage").textContent = `音源を保存中：${complete} / 7曲（合計約118MB）`;
+      $("storage").textContent = `音源を保存中：${complete} / 13曲（合計約122MB）`;
     }
-    $("storage").textContent = "音源7曲を保存済みです。オフラインでも再生できます。";
+    $("storage").textContent = "音源13曲を保存済みです。オフラインでも再生できます。";
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(() => {});
     }
@@ -770,32 +832,15 @@ async function playSong(fromBeginning = false) {
   try {
     playPending = true;
     updateMainButton();
-    if (currentIndex !== index || !audio.getAttribute("src")) {
+    if (fromBeginning || currentIndex !== index || !audio.getAttribute("src")) {
       clearAudio();
-      const url = audioUrl(index);
-      // 保存済みなら端末内の音源を使い、未保存ならオンラインで再生する。
-      let cached = null;
-      try {
-        if ("caches" in window) {
-          cached = await (await caches.open(AUDIO_CACHE)).match(url);
-        }
-      } catch (error) {
-        console.warn("保存済み音源を確認できません", error);
-      }
-      if (cached) currentUrl = URL.createObjectURL(await cached.blob());
-      audio.src = currentUrl || url;
-      currentIndex = index;
-    } else if (fromBeginning) {
-      audio.currentTime = 0;
+      if (!await loadAudioPart(index,0)) return;
     }
     await audio.play();
     $("status").textContent = "再生中";
   } catch (error) {
     console.error(error);
-    reportError(
-      "再生できませんでした。" +
-      "音源と音声出力先を確認してください。"
-    );
+    reportError("再生できませんでした。音源と音声出力先を確認してください。");
     $("status").textContent = "再生エラー";
   } finally {
     playPending = false;
@@ -811,8 +856,7 @@ $("play").addEventListener("click", () => {
     updateMainButton();
     return;
   }
-  if (audio.ended) audio.currentTime = 0;
-  playSong(false);
+  playSong(audio.ended);
 });
 audio.addEventListener("play", updateMainButton);
 audio.addEventListener("pause", updateMainButton);
@@ -821,9 +865,28 @@ $("restart").addEventListener("click", () => {
   playSong(true);
 });
 
-audio.addEventListener("ended", () => {
-  $("status").textContent = "再生終了";
+audio.addEventListener("ended", async () => {
+  const index = currentIndex;
+  const nextPart = currentPart + 1;
+  if (index < 0 || nextPart >= AUDIO_GROUPS[index].length) {
+    $("status").textContent = "再生終了";
+    updateMainButton();
+    return;
+  }
+  playPending = true;
   updateMainButton();
+  try {
+    if (!await loadAudioPart(index,nextPart)) return;
+    await audio.play();
+    $("status").textContent = "再生中";
+  } catch (error) {
+    console.error(error);
+    reportError("次の曲を再生できませんでした。再生ボタンを押してください。");
+    $("status").textContent = "一時停止中";
+  } finally {
+    playPending = false;
+    updateMainButton();
+  }
 });
 
 audio.addEventListener("error", () => {
