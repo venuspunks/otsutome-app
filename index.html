@@ -3,7 +3,7 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<meta name="otsutome-release" content="ver45">
+<meta name="otsutome-release" content="ver45-fix001">
 <meta name="viewport"
  content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#236747" id="theme-color">
@@ -377,7 +377,7 @@ body.lyrics-viewer-open {overflow:hidden}
   .lyrics-viewer-nav {display:none}
   .lyrics-viewer-stage {margin-bottom:0}
 }
-@media (max-width:600px) and (orientation:portrait) {
+@media (max-width:600px) and (orientation:portrait), (any-pointer:coarse) and (orientation:portrait) {
   .lyrics-viewer {padding-left:8px;padding-right:8px}
   .lyrics-viewer-stage {justify-content:center;touch-action:pan-y pinch-zoom}
   .lyrics-viewer-page,.lyrics-viewer-measure {
@@ -511,6 +511,7 @@ const DAYS = [
 ];
 
 const $ = id => document.getElementById(id);
+const isPortraitLyrics = () => matchMedia("(max-width:600px) and (orientation:portrait), (any-pointer:coarse) and (orientation:portrait)").matches;
 
 const audio = $("audio");
 const endModeButton = $("viewer-end-mode");
@@ -737,7 +738,7 @@ function syncKaraoke() {
     }
   }
   const stanzaIndex = viewerPages[viewerPageIndex]?.[0] ?? 0;
-  const portrait = matchMedia("(max-width:600px) and (orientation:portrait)").matches;
+  const portrait = isPortraitLyrics();
   $("lyrics-viewer-page").querySelectorAll(".karaoke-phrase").forEach((phrase,index) => {
     const characters = phrase.querySelectorAll(".karaoke-character");
     let position = 0;
@@ -815,7 +816,7 @@ function showViewerPage() {
       measure.style.fontSize = "";
     }
   }
-  if (matchMedia("(max-width:600px) and (orientation:portrait)").matches && page.length) {
+  if (isPortraitLyrics() && page.length) {
     measure.replaceChildren(...page.map(index => viewerStanza(viewerStanzas[index])));
     const available = $("lyrics-viewer-stage").clientWidth - 4;
     if (measure.getBoundingClientRect().width > available) {
@@ -852,7 +853,7 @@ function paginateViewer() {
     showViewerPage();
     return;
   }
-  const vertical = matchMedia("(max-width:600px) and (orientation:portrait)").matches;
+  const vertical = isPortraitLyrics();
   const available = vertical ? $("lyrics-viewer-stage").clientWidth : $("lyrics-viewer-stage").clientHeight;
   const measuredSize = () => vertical ? measure.getBoundingClientRect().width : measure.getBoundingClientRect().height;
   measure.replaceChildren();
@@ -1005,7 +1006,7 @@ viewerStage.addEventListener("touchend",event => {
   viewerSwipeStart = null;
   if (!start || event.touches.length || event.changedTouches.length !== 1 ||
       event.changedTouches[0].identifier !== start.id || $("lyrics-viewer").hidden) return;
-  const portrait = matchMedia("(max-width:600px) and (orientation:portrait)").matches;
+  const portrait = isPortraitLyrics();
   const landscape = matchMedia("(orientation:landscape) and (max-height:600px)").matches;
   if (!portrait && !landscape) return;
   const dx = event.changedTouches[0].clientX - start.x;
@@ -1495,7 +1496,7 @@ async function showCachedLegacyPlayer() {
   if (location.pathname !== legacyUrl.pathname || !("caches" in window)) return false;
 
   // The old worker can return this page for an offline navigation to the legacy player.
-  const page = await caches.match(legacyUrl.href, {cacheName:"otsutome-shell-ver45"});
+  const page = await caches.match(legacyUrl.href, {cacheName:"otsutome-shell-ver45-fix001"});
   if (!page) return false;
 
   const player = document.createElement("iframe");
