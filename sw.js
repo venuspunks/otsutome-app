@@ -1,5 +1,5 @@
 /* Cache one complete release. The page manages both generations of audio. */
-const CACHE = "otsutome-shell-ver45";
+const CACHE = "otsutome-shell-ver45-fix001";
 const BASE = new URL(self.registration.scope);
 const INDEX = new URL("index.html", BASE).href;
 const CUES = new URL("fix004-cues.js?v=45", BASE).href;
@@ -18,8 +18,8 @@ const FILES = [
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const page = await fetch(INDEX, { cache: "reload" });
-    if (!page.ok || !(await page.clone().text()).includes('<meta name="otsutome-release" content="ver45">')) {
-      throw new Error("Ver.45 HTML is unavailable");
+    if (!page.ok || !(await page.clone().text()).includes('<meta name="otsutome-release" content="ver45-fix001">')) {
+      throw new Error("Ver.45 FIX-001 HTML is unavailable");
     }
 
     const cache = await caches.open(CACHE);
