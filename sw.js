@@ -1,45 +1,57 @@
-/* App shell cache. The page manages the separate offline MP3 cache. */
-const CACHE = "otsutome-shell-v20";
-const BASE = self.registration.scope;
-const SHELL = [BASE, new URL("index.html",BASE).href, new URL("manifest.webmanifest",BASE).href, new URL("icon.png",BASE).href, new URL("icon-512.png",BASE).href, new URL("gentle-decoration.svg",BASE).href];
-const OPTIONAL_ARTWORK = [new URL("gentle-footer.png",BASE).href,new URL("gentle-leaves.png",BASE).href];
+/* Cache one complete release. The page manages both generations of audio. */
+const CACHE = "otsutome-shell-ver45";
+const BASE = new URL(self.registration.scope);
+const INDEX = new URL("index.html", BASE).href;
+const CUES = new URL("fix004-cues.js?v=45", BASE).href;
+const CUE_INTEGRITY = "sha256-sMbwLyMlkD/jG/Pnotl6P8LTMTX/mlGvV48WcqjnDSI=";
+const FILES = [
+  "legacy-player.html",
+  "manifest.webmanifest",
+  "icon.png",
+  "icon-512.png",
+  "icon.svg",
+  "gentle-decoration.svg",
+  "gentle-footer.png",
+  "gentle-leaves.png"
+].map(path => new URL(path, BASE).href);
+
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE).then(async cache => {
-    await cache.addAll(SHELL);
-    await Promise.allSettled(OPTIONAL_ARTWORK.map(url => cache.add(url)));
-  }));
+  event.waitUntil((async () => {
+    const page = await fetch(INDEX, { cache: "reload" });
+    if (!page.ok || !(await page.clone().text()).includes('<meta name="otsutome-release" content="ver45">')) {
+      throw new Error("Ver.45 HTML is unavailable");
+    }
+
+    const cache = await caches.open(CACHE);
+    await cache.addAll([
+      new Request(CUES, { cache: "reload", integrity: CUE_INTEGRITY }),
+      ...FILES.map(url => new Request(url, { cache: "reload" }))
+    ]);
+    await cache.put(INDEX, page);
+    // Wait for the previous release's clients to close, including playback tabs.
+  })());
 });
+
 self.addEventListener("activate", event => {
-  event.waitUntil(Promise.all([
-    caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith("otsutome-shell-") && k !== CACHE).map(k => caches.delete(k)))),
-    self.clients.claim()
-  ]));
+  event.waitUntil(self.clients.claim());
 });
+
 self.addEventListener("fetch", event => {
-  const req = event.request;
-  if (req.method !== "GET") return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin || !url.href.startsWith(BASE)) return;
-  if (req.mode === "navigate") {
-    event.respondWith(fetch(req).then(response => {
-      if (response.ok) {
-        const copy = response.clone();
-        event.waitUntil(caches.open(CACHE).then(cache => cache.put(new URL("index.html",BASE).href,copy)));
-      }
-      return response;
-    }).catch(() => caches.match(new URL("index.html",BASE).href).then(r => r || Response.error())));
+  const request = event.request;
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+  if (url.origin !== BASE.origin || !url.pathname.startsWith(BASE.pathname)) return;
+
+  let key = url.href;
+  if (request.mode === "navigate" && (url.pathname === BASE.pathname || url.pathname === new URL(INDEX).pathname)) {
+    key = INDEX;
+  } else if (key !== CUES && !FILES.includes(key)) {
     return;
   }
-  if (OPTIONAL_ARTWORK.includes(url.href)) {
-    event.respondWith(caches.match(req).then(hit => hit || fetch(req).then(response => {
-      if (response.ok) {
-        const copy = response.clone();
-        event.waitUntil(caches.open(CACHE).then(cache => cache.put(req,copy)));
-      }
-      return response;
-    })));
-    return;
-  }
-  if (!SHELL.includes(url.href)) return;
-  event.respondWith(caches.match(req).then(hit => hit || fetch(req)));
+
+  event.respondWith((async () => {
+    const cached = await caches.match(key, { cacheName: CACHE });
+    return cached || fetch(request);
+  })());
 });
