@@ -3,7 +3,7 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<meta name="otsutome-release" content="ver45-fix001">
+<meta name="otsutome-release" content="ver45-fix002">
 <meta name="viewport"
  content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#236747" id="theme-color">
@@ -356,7 +356,7 @@ body.lyrics-viewer-open {overflow:hidden}
 #lyrics-close {position:absolute;left:0;top:0}
 #viewer-next {position:absolute;right:0;top:0}
 #viewer-home {position:absolute;left:50%;bottom:max(8px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:3;width:auto;min-width:124px;min-height:44px;margin:0;background:#e7d8bad9;color:#302a21}
-.lyrics-viewer-stage {margin:48px auto 56px}
+.lyrics-viewer-stage {margin:48px auto var(--lyrics-stage-bottom,56px)}
 .lyrics-viewer-nav {position:absolute;bottom:max(8px,env(safe-area-inset-bottom));left:16px;right:16px;width:auto;max-width:none;padding:0;border:0}
 .lyrics-viewer-nav button {width:76px;min-height:44px;background:#d8c6a4d9}
 .viewer-touch-controls[hidden] {display:none}
@@ -393,6 +393,28 @@ body.lyrics-viewer-open {overflow:hidden}
   .lyrics-viewer-stage {touch-action:pan-x pinch-zoom}
   .lyrics-viewer-page,.lyrics-viewer-measure {font-size:clamp(42px,12dvh,52px);line-height:1.43}
   .lyrics-viewer-page p,.lyrics-viewer-measure p {margin-bottom:.5em}
+}
+
+/* Large touch viewports: keep the accepted line/paragraph ratios and scale the lyric area. */
+@media (any-pointer:coarse) and (min-width:601px) and (min-height:601px), (any-pointer:coarse) and (orientation:landscape) and (min-width:900px) and (min-height:500px) {
+  .lyrics-viewer {
+    --lyrics-stage-bottom:9.333vmin;
+    padding-top:max(1.333vmin,env(safe-area-inset-top));
+    padding-bottom:max(1.333vmin,env(safe-area-inset-bottom));
+    padding-left:max(2.5vw,env(safe-area-inset-left));
+    padding-right:max(2.5vw,env(safe-area-inset-right));
+  }
+  .lyrics-viewer-stage {max-width:none;margin-top:8vmin}
+  .lyrics-viewer-page,.lyrics-viewer-measure {
+    font-size:calc(10.5vmin * var(--lyrics-fit-scale,1));
+    font-size:calc(10.5dvmin * var(--lyrics-fit-scale,1));
+  }
+}
+@media (any-pointer:coarse) and (min-width:601px) and (min-height:601px) and (orientation:portrait) {
+  .lyrics-viewer {
+    padding-left:max(1.333vw,env(safe-area-inset-left));
+    padding-right:max(1.333vw,env(safe-area-inset-right));
+  }
 }
 
 </style>
@@ -512,6 +534,7 @@ const DAYS = [
 
 const $ = id => document.getElementById(id);
 const isPortraitLyrics = () => matchMedia("(max-width:600px) and (orientation:portrait), (any-pointer:coarse) and (orientation:portrait)").matches;
+const isLargeLyricsViewport = () => matchMedia("(any-pointer:coarse) and (min-width:601px) and (min-height:601px), (any-pointer:coarse) and (orientation:landscape) and (min-width:900px) and (min-height:500px)").matches;
 
 const audio = $("audio");
 const endModeButton = $("viewer-end-mode");
@@ -792,6 +815,32 @@ function viewerStanza(text,index=-1) {
   } else stanza.textContent = text;
   return stanza;
 }
+// Fit the actual rendered stanza (including karaoke spans) within the available lyric area.
+function fitLargeTabletLyrics(display,measure) {
+  const stage = $("lyrics-viewer-stage");
+  const width = stage.clientWidth;
+  const height = stage.clientHeight;
+  if (!width || !height) return;
+  measure.replaceChildren(...Array.from(display.children,child => child.cloneNode(true)));
+  const fits = () => {
+    const rect = measure.getBoundingClientRect();
+    // Allow for fractional CSS pixels when comparing to integer client/scroll dimensions.
+    return Math.max(rect.width,measure.scrollWidth) <= width + 1 &&
+      Math.max(rect.height,measure.scrollHeight) <= height + 1;
+  };
+  if (!fits()) {
+    let low = 0;
+    let high = 1;
+    for (let i = 0; i < 12; i++) {
+      const scale = (low + high) / 2;
+      measure.style.setProperty("--lyrics-fit-scale",String(scale));
+      if (fits()) low = scale;
+      else high = scale;
+    }
+    if (low > 0) display.style.setProperty("--lyrics-fit-scale",String(low));
+  }
+  measure.style.removeProperty("--lyrics-fit-scale");
+}
 function showViewerPage() {
   const page = viewerPages[viewerPageIndex] || [];
   $("lyrics-viewer-page").replaceChildren(...page.map(index => viewerStanza(viewerStanzas[index],index)));
@@ -800,7 +849,12 @@ function showViewerPage() {
   const display = $("lyrics-viewer-page");
   measure.style.fontSize = "";
   display.style.fontSize = "";
-  if (matchMedia("(orientation:landscape) and (max-height:600px)").matches && page.length) {
+  measure.style.removeProperty("--lyrics-fit-scale");
+  display.style.removeProperty("--lyrics-fit-scale");
+  const largeViewport = isLargeLyricsViewport();
+  if (largeViewport && page.length) {
+    fitLargeTabletLyrics(display,measure);
+  } else if (matchMedia("(orientation:landscape) and (max-height:600px)").matches && page.length) {
     measure.replaceChildren(viewerStanza(viewerStanzas[page[0]]));
     const available = $("lyrics-viewer-stage").clientHeight - 4;
     if (measure.getBoundingClientRect().height > available) {
@@ -816,7 +870,7 @@ function showViewerPage() {
       measure.style.fontSize = "";
     }
   }
-  if (isPortraitLyrics() && page.length) {
+  if (!largeViewport && isPortraitLyrics() && page.length) {
     measure.replaceChildren(...page.map(index => viewerStanza(viewerStanzas[index])));
     const available = $("lyrics-viewer-stage").clientWidth - 4;
     if (measure.getBoundingClientRect().width > available) {
@@ -841,6 +895,7 @@ function paginateViewer() {
   const firstVisible = viewerPages[viewerPageIndex]?.[0] ?? 0;
   const measure = $("lyrics-viewer-measure");
   measure.style.fontSize = "";
+  measure.style.removeProperty("--lyrics-fit-scale");
   if (karaokeStanzaIndex >= 0) {
     viewerPages = viewerStanzas.map((_,index) => [index]);
     viewerPageIndex = Math.min(firstVisible,viewerPages.length - 1);
@@ -1124,6 +1179,7 @@ function scheduleViewerPagination() {
 window.addEventListener("resize",scheduleViewerPagination);
 window.addEventListener("orientationchange",() => {
   $("lyrics-viewer-page").style.fontSize = "";
+  $("lyrics-viewer-page").style.removeProperty("--lyrics-fit-scale");
   scheduleViewerPagination();
   setTimeout(scheduleViewerPagination,250);
 });
@@ -1496,7 +1552,7 @@ async function showCachedLegacyPlayer() {
   if (location.pathname !== legacyUrl.pathname || !("caches" in window)) return false;
 
   // The old worker can return this page for an offline navigation to the legacy player.
-  const page = await caches.match(legacyUrl.href, {cacheName:"otsutome-shell-ver45-fix001"});
+  const page = await caches.match(legacyUrl.href, {cacheName:"otsutome-shell-ver45-fix002"});
   if (!page) return false;
 
   const player = document.createElement("iframe");
